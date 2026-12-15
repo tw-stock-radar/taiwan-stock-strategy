@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="台股盤後多策略觀測：盤後總覽、策略篩選與個股五維評分卡。資料來自公開來源，僅供研究參考，非投資建議。">
+  <meta name="theme-color" content="#0b1220">
+  <title>台股多策略觀測</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <div>
+        <h1>台股多策略觀測</h1>
+        <p class="subtitle">盤後總覽 · 策略篩選 · 個股五維評分卡</p>
+      </div>
+      <div class="data-badge" id="dataBadge">資料載入中…</div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="card conclusion" aria-labelledby="conclusionTitle">
+      <h2 id="conclusionTitle">先看結論</h2>
+      <p id="conclusionText">正在載入最新盤後資料…</p>
+      <div class="kpi-grid" id="kpiGrid"></div>
+      <p class="muted small" id="coverageText"></p>
+    </section>
+
+    <section class="card" aria-labelledby="watchTitle">
+      <div class="section-head">
+        <h2 id="watchTitle">自選股</h2>
+        <span class="muted small">唯讀顯示；清單由 repo 內 config/watchlist.json 維護</span>
+      </div>
+      <div class="watch-grid" id="watchGrid"></div>
+    </section>
+
+    <section class="card" aria-labelledby="sectorTitle">
+      <h2 id="sectorTitle">類股資金流向（成交金額比重）</h2>
+      <div id="sectorList" class="sector-list"></div>
+      <p class="muted small">以當日成交金額佔全市場比重排序；平均漲跌為該產業個股漲跌幅平均，未做市值加權。</p>
+    </section>
+
+    <section class="card" aria-labelledby="filterTitle">
+      <div class="section-head">
+        <h2 id="filterTitle">多策略篩選器</h2>
+        <span class="muted small">預設策略可複選，結果取交集</span>
+      </div>
+      <div class="chip-row" id="strategyChips" role="group" aria-label="預設策略"></div>
+      <details class="custom-box">
+        <summary>自訂條件（交集）</summary>
+        <div class="check-grid" id="customChecks"></div>
+      </details>
+      <div class="toolbar">
+        <label class="search-box">
+          <span class="sr-only">搜尋代號或名稱</span>
+          <input id="searchInput" type="search" placeholder="搜尋代號或名稱，例如 2330" autocomplete="off">
+        </label>
+        <label>
+          排序
+          <select id="sortSelect">
+            <option value="score">綜合分數</option>
+            <option value="value">成交金額</option>
+            <option value="change_pct">漲跌幅</option>
+            <option value="yield">殖利率</option>
+            <option value="revenue_yoy">營收年增</option>
+          </select>
+        </label>
+        <button id="clearBtn" type="button">清除條件</button>
+      </div>
+      <p class="muted small" id="resultMeta"></p>
+      <div class="table-wrap">
+        <table class="stock-table">
+          <thead>
+            <tr>
+              <th>股票</th><th>收盤</th><th>漲跌幅</th><th>成交金額</th>
+              <th>法人合計(張)</th><th>營收年增</th><th>本益比</th><th>殖利率</th><th>綜合分</th><th>策略標籤</th>
+            </tr>
+          </thead>
+          <tbody id="resultBody"></tbody>
+        </table>
+      </div>
+      <button id="moreBtn" type="button" class="more-btn" hidden>顯示更多</button>
+    </section>
+
+    <section class="card" aria-labelledby="sourceTitle">
+      <h2 id="sourceTitle">資料來源與限制</h2>
+      <ul id="sourceList" class="source-list"></ul>
+      <ul id="noteList" class="note-list"></ul>
+      <p class="disclaimer">免責聲明：本網站整理公開盤後資料並以固定規則計算指標與分數，僅供研究與資訊參考，不構成投資建議、要約或保證獲利。資料可能延遲、缺漏或因來源修正而變動；投資決策請自行查核原始來源並評估風險。</p>
+    </section>
+  </main>
+
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <button class="modal-close" id="modalClose" type="button" aria-label="關閉">×</button>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+
+  <footer class="wrap footer muted small">平日台灣時間 18:30 自動更新（排程可能因平台負載延遲）。本網站為公開唯讀頁面，程式碼、資料與自選股均公開於 GitHub 組織程式庫。</footer>
+  <script src="assets/app.js" defer></script>
+</body>
+</html>
