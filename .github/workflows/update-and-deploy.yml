@@ -1,0 +1,77 @@
+name: Update data and deploy GitHub Pages
+
+on:
+  schedule:
+    # Weekdays 18:30 Asia/Taipei = 10:30 UTC. GitHub may delay scheduled runs
+    # under load; the site always shows the actual data date.
+    - cron: '30 10 * * 1-5'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'data/**'
+      - 'README.md'
+
+permissions:
+  contents: write # commit refreshed data/latest.json back to the repository
+  pages: write # deploy to GitHub Pages
+  id-token: write # required by actions/deploy-pages
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Update post-market data
+        env:
+          # Optional: add FINMIND_TOKEN as a repository secret to raise the
+          # FinMind quota. Never commit a token to the repository.
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: python3 scripts/update_data.py
+        # A non-zero exit (a core source failed) stops the workflow before
+        # any commit or deployment, so GitHub Pages keeps the previous data.
+
+      - name: Commit refreshed data
+        run: |
+          if git diff --quiet -- data/latest.json; then
+            echo "data/latest.json unchanged"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/latest.json
+            git commit -m "data: refresh post-market snapshot [skip ci]"
+            git push origin HEAD:main
+          fi
+        # [skip ci], paths-ignore and the fact that pushes made with
+        # GITHUB_TOKEN do not trigger new workflow runs prevent update loops.
+
+      - name: Assemble site
+        run: python3 scripts/build_site.py
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
