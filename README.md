@@ -42,7 +42,7 @@ python3 -m http.server 8000 --directory _site
 3. （可選）Settings → Secrets and variables → Actions 新增
    `FINMIND_TOKEN`。
 4. Actions workflow **Update data and deploy GitHub Pages** 會在以下情況執行：
-   - 平日**台灣時間 18:30**（UTC 10:30，cron `30 10 * * 1-5`）排程；
+   - 平日**台灣時間 17:30**（UTC 09:30，cron `30 9 * * 1-5`）排程；
    - 手動 `workflow_dispatch`；
    - push 到 `main`（忽略 `data/**` 與 `README.md`）。
 5. workflow 先執行 `scripts/update_data.py`，把更新後的
