@@ -5,6 +5,7 @@ on:
     # Weekdays 18:30 Asia/Taipei = 10:30 UTC. GitHub may delay scheduled runs
     # under load; the site always shows the actual data date.
     - cron: '30 9 * * 1-5'
+    - cron: '30 12 * * 1-5'
   workflow_dispatch:
   push:
     branches: [main]
