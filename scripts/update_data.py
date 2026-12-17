@@ -126,7 +126,76 @@ def load_twse_day() -> tuple[dict[str, dict], str]:
             "holders": None, "tech": None, "dividend_history": None,
         }
     record_source("TWSE OpenAPI 上市個股日成交", url, "成功", len(stocks), data_date)
+    # OpenAPI rolls to the new trading day late (often not until the next
+    # morning), so a 17:30/20:30 run can silently rebuild yesterday's data.
+    # The rwd post-market tables carry the same day's close that evening;
+    # use them whenever they are newer than the OpenAPI snapshot.
+    newer = load_twse_rwd_day(data_date)
+    if newer:
+        return newer
     return stocks, data_date
+
+
+# TAIEX from the MI_INDEX fallback, when it was used: (value, change, date)
+rwd_taiex: tuple[float | None, float | None, str | None] | None = None
+
+
+def load_twse_rwd_day(openapi_date: str | None) -> tuple[dict[str, dict], str] | None:
+    """Newest MI_INDEX daily-close table strictly newer than openapi_date."""
+    global rwd_taiex
+    today = datetime.now(TAIPEI).date()
+    for back in range(0, 5):
+        day = today - timedelta(days=back)
+        if day.weekday() >= 5:
+            continue
+        iso = day.isoformat()
+        if openapi_date and iso <= openapi_date:
+            return None
+        url = ("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
+               f"?response=json&date={day:%Y%m%d}&type=ALLBUT0999")
+        try:
+            payload = fetch_json(url, timeout=60, retries=2)
+        except Exception:  # noqa: BLE001 - fallback only, OpenAPI already ok
+            continue
+        if payload.get("stat") != "OK" or payload.get("date") != f"{day:%Y%m%d}":
+            continue
+        table = next((t for t in payload.get("tables", [])
+                      if "每日收盤行情" in (t.get("title") or "")), None)
+        if not table or len(table.get("data", [])) < 500:
+            continue
+        stocks: dict[str, dict] = {}
+        for r in table["data"]:
+            code = str(r[0]).strip()
+            if not is_common_stock(code):
+                continue
+            close = fnum(r[8])
+            sign = -1 if "-" in str(r[9]) else 1
+            diff = fnum(r[10])
+            change = sign * diff if diff is not None else None
+            prev = close - change if close is not None and change is not None else None
+            stocks[code] = {
+                "code": code, "name": str(r[1]).strip(), "market": "TWSE",
+                "industry": None, "close": close, "change": change,
+                "change_pct": round(change / prev * 100, 2) if prev else None,
+                "open": fnum(r[5]), "high": fnum(r[6]), "low": fnum(r[7]),
+                "volume": fnum(r[2]), "value": fnum(r[4]),
+                "pe": fnum(r[15]) or None, "pb": None, "dividend_yield": None,
+                "revenue": None, "financial": None, "institutional": None,
+                "holders": None, "tech": None, "dividend_history": None,
+            }
+        if len(stocks) < 500:
+            continue
+        for t in payload.get("tables", []):
+            for r in t.get("data", []):
+                if r and r[0] == "發行量加權股價指數":
+                    sign = -1 if "-" in str(r[2]) else 1
+                    pts = fnum(r[3])
+                    rwd_taiex = (fnum(r[1]), sign * pts if pts is not None else None, iso)
+        record_source("TWSE 盤後統計表 MI_INDEX（OpenAPI 未換日備援）",
+                      url, "成功", len(stocks), iso)
+        notes.append(f"TWSE OpenAPI 尚停在 {openapi_date}，上市行情改用盤後統計表 {iso}。")
+        return stocks, iso
+    return None
 
 
 def load_tpex_day(stocks: dict[str, dict]) -> str | None:
@@ -160,7 +229,29 @@ def load_tpex_day(stocks: dict[str, dict]) -> str | None:
     return data_date
 
 
-def load_valuation(stocks: dict[str, dict]) -> None:
+def load_valuation(stocks: dict[str, dict], data_date: str | None = None) -> None:
+    # Dated rwd table first so valuation matches data_date even when the
+    # OpenAPI snapshot still lags a day; OpenAPI remains the fallback.
+    if data_date:
+        url = ("https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d"
+               f"?response=json&date={data_date.replace('-', '')}&selectType=ALL")
+        try:
+            payload = fetch_json(url, timeout=60, retries=2)
+            rows = payload.get("data", []) if payload.get("stat") == "OK" else []
+            n = 0
+            for r in rows:
+                s = stocks.get(str(r[0]).strip())
+                if s and s["market"] == "TWSE":
+                    s["dividend_yield"] = fnum(r[3])
+                    s["pe"] = fnum(r[5]) or s["pe"]
+                    s["pb"] = fnum(r[6])
+                    n += 1
+            if n >= 500:
+                record_source("TWSE 盤後統計表 BWIBBU_d 本益比/殖利率/股價淨值比",
+                              url, "成功", n, data_date)
+                return _load_tpex_valuation(stocks)
+        except Exception:  # noqa: BLE001 - fall through to OpenAPI
+            pass
     url = f"{TWSE}/exchangeReport/BWIBBU_ALL"
     try:
         rows = fetch_json(url)
@@ -174,7 +265,10 @@ def load_valuation(stocks: dict[str, dict]) -> None:
     except Exception as exc:  # noqa: BLE001
         record_source("TWSE OpenAPI 本益比/殖利率/股價淨值比", url, f"失敗（{exc}）")
         notes.append("上市估值資料取得失敗，相關欄位標示未取得。")
+    _load_tpex_valuation(stocks)
 
+
+def _load_tpex_valuation(stocks: dict[str, dict]) -> None:
     url = f"{TPEX}/tpex_mainboard_peratio_analysis"
     try:
         rows = fetch_json(url, timeout=45, retries=2)
@@ -252,6 +346,11 @@ def load_income_twse(stocks: dict[str, dict]) -> None:
 
 
 def load_taiex() -> tuple[float | None, float | None, str | None]:
+    if rwd_taiex and rwd_taiex[0] is not None:
+        record_source("TWSE 盤後統計表 MI_INDEX 加權指數",
+                      "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX",
+                      "成功", 1, rwd_taiex[2])
+        return rwd_taiex
     url = f"{TWSE}/exchangeReport/FMTQIK"
     try:
         rows = fetch_json(url)
@@ -653,7 +752,7 @@ def main() -> int:
         return 2
 
     load_tpex_day(stocks)
-    load_valuation(stocks)
+    load_valuation(stocks, data_date)
     load_revenue(stocks)
     load_income_twse(stocks)
     taiex, taiex_change, _ = load_taiex()
