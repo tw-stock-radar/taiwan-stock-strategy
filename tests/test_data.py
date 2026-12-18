@@ -30,6 +30,19 @@ for s in stocks:
         if v is not None and not (0 <= v <= 100):
             errors.append(f"{s['code']} score {dim} out of range: {v}")
             break
+for s in stocks:
+    t = s.get("tech") or {}
+    if t.get("floor_signal"):
+        if "floor_bounce" not in s.get("strategies", []):
+            errors.append(f"{s['code']} floor_signal without floor_bounce tag")
+        if (t.get("vol_ratio20") or 0) < 2:
+            errors.append(f"{s['code']} floor_signal but vol_ratio20 < 2")
+        floor = t.get("floor98") if t.get("floor_below") == 98 else t.get("floor95")
+        if floor is None or not (s["close"] < floor):
+            errors.append(f"{s['code']} floor_signal but close not below floor")
+    if t.get("floor95") is not None and t.get("floor98") is not None \
+            and not (t["floor98"] <= t["floor95"]):
+        errors.append(f"{s['code']} floor98 above floor95")
 if not market.get("sectors"):
     errors.append("market.sectors empty")
 if not meta.get("sources"):

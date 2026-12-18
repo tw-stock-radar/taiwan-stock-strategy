@@ -35,6 +35,10 @@ OUT = ROOT / "data" / "latest.json"
 WATCHLIST_FILE = ROOT / "config" / "watchlist.json"
 TAIPEI = timezone(timedelta(hours=8))
 UA = {"User-Agent": "Mozilla/5.0 (compatible; taiwan-stock-strategy/1.0)", "Accept": "application/json"}
+# twse.com.tw afterTrading tables reject some datacenter IPs without a
+# same-site Referer (observed on GitHub runners 2026-12-16: MI_INDEX and
+# BWIBBU_d silently failed while the fund/T86 table succeeded).
+TWSE_WEB = {"Referer": "https://www.twse.com.tw/zh/trading/historical/mi-index.html"}
 FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
 MAX_TECH_STOCKS = int(os.environ.get("MAX_TECH_STOCKS", "150"))
 MAX_FIN_STOCKS = int(os.environ.get("MAX_FIN_STOCKS", "70"))
@@ -151,11 +155,25 @@ def load_twse_rwd_day(openapi_date: str | None) -> tuple[dict[str, dict], str] |
         iso = day.isoformat()
         if openapi_date and iso <= openapi_date:
             return None
-        url = ("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
-               f"?response=json&date={day:%Y%m%d}&type=ALLBUT0999")
-        try:
-            payload = fetch_json(url, timeout=60, retries=2)
-        except Exception:  # noqa: BLE001 - fallback only, OpenAPI already ok
+        urls = [
+            "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
+            f"?response=json&date={day:%Y%m%d}&type=ALLBUT0999",
+            "https://www.twse.com.tw/exchangeReport/MI_INDEX"
+            f"?response=json&date={day:%Y%m%d}&type=ALLBUT0999",
+        ]
+        payload = None
+        for url in urls:
+            try:
+                payload = fetch_json(url, timeout=60, retries=3, headers=TWSE_WEB)
+                break
+            except Exception as exc:  # noqa: BLE001 - try the legacy path next
+                log(f"MI_INDEX fallback {iso} via {url.split('/')[3]} failed: {exc}")
+        if payload is None:
+            # Never fail silently: a stale OpenAPI date must be explainable
+            # from the published sources list.
+            record_source("TWSE 盤後統計表 MI_INDEX（OpenAPI 未換日備援）",
+                          urls[0], f"失敗（{iso} 兩條路徑皆無法取得）", None, iso)
+            notes.append(f"盤後統計表 {iso} 取得失敗，上市行情暫用 OpenAPI {openapi_date}。")
             continue
         if payload.get("stat") != "OK" or payload.get("date") != f"{day:%Y%m%d}":
             continue
@@ -236,7 +254,7 @@ def load_valuation(stocks: dict[str, dict], data_date: str | None = None) -> Non
         url = ("https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d"
                f"?response=json&date={data_date.replace('-', '')}&selectType=ALL")
         try:
-            payload = fetch_json(url, timeout=60, retries=2)
+            payload = fetch_json(url, timeout=60, retries=3, headers=TWSE_WEB)
             rows = payload.get("data", []) if payload.get("stat") == "OK" else []
             n = 0
             for r in rows:
@@ -503,6 +521,64 @@ def ema(values: list[float], period: int) -> list[float]:
     return out
 
 
+def _percentile(sorted_values: list[float], pct: float) -> float | None:
+    """Nearest-rank percentile of an ascending list."""
+    if not sorted_values:
+        return None
+    rank = max(1, -(-len(sorted_values) * pct // 100))  # ceil
+    return sorted_values[min(int(rank), len(sorted_values)) - 1]
+
+
+def floor_ceiling(closes: list[float], vols: list[float], ma20: float | None) -> dict:
+    """地板抄底搶短 (floor-bounce) levels from the user's strategy spec.
+
+    Bias = (close - 20MA) / 20MA. Thresholds are the 95th / 98th percentile
+    of the stock's own historical bias, computed separately for positive
+    and negative bias. Only days strictly before today feed the thresholds,
+    so today's move cannot widen its own floor (no look-ahead).
+    floor = 20MA * (1 - neg_threshold), ceiling = 20MA * (1 + pos_threshold).
+    Candidate: close below the floor and volume >= 2x the prior 20-day mean.
+    """
+    out = {
+        "floor95": None, "floor98": None, "ceiling95": None, "ceiling98": None,
+        "neg_bias95": None, "neg_bias98": None,
+        "pos_bias95": None, "pos_bias98": None,
+        "bias_percentile": None, "vol_ratio20": None,
+        "floor_signal": None, "floor_below": None,
+    }
+    if len(vols) >= 21 and sum(vols[-21:-1]) > 0:
+        out["vol_ratio20"] = round(vols[-1] / (sum(vols[-21:-1]) / 20), 2)
+    if not ma20 or len(closes) < 60:
+        return out
+    biases = []
+    for i in range(19, len(closes) - 1):  # exclude today
+        window_ma = sum(closes[i - 19:i + 1]) / 20
+        if window_ma > 0:
+            biases.append((closes[i] / window_ma - 1) * 100)
+    pos = sorted(b for b in biases if b > 0)
+    neg = sorted(-b for b in biases if b < 0)
+    if len(pos) < 20 or len(neg) < 20:
+        return out
+    for pct in (95, 98):
+        pos_thr, neg_thr = _percentile(pos, pct), _percentile(neg, pct)
+        out[f"pos_bias{pct}"] = round(pos_thr, 2)
+        out[f"neg_bias{pct}"] = round(neg_thr, 2)
+        out[f"ceiling{pct}"] = round(ma20 * (1 + pos_thr / 100), 2)
+        out[f"floor{pct}"] = round(ma20 * (1 - neg_thr / 100), 2)
+    today_bias = abs((closes[-1] / ma20 - 1) * 100)
+    all_abs = sorted(abs(b) for b in biases)
+    out["bias_percentile"] = round(
+        sum(1 for b in all_abs if b <= today_bias) / len(all_abs) * 100, 1)
+    close = closes[-1]
+    if close < out["floor98"]:
+        out["floor_below"] = 98
+    elif close < out["floor95"]:
+        out["floor_below"] = 95
+    if out["floor_below"] and (out["vol_ratio20"] or 0) >= 2:
+        out["floor_signal"] = f"跌破地板{out['floor_below']}%+爆量2倍"
+    return out
+
+
 def compute_tech(rows: list[dict]) -> dict | None:
     rows = [r for r in rows if r.get("close") is not None]
     if len(rows) < 25:
@@ -542,6 +618,7 @@ def compute_tech(rows: list[dict]) -> dict | None:
         "prev_high20": round(max(highs[-21:-1]), 2) if len(highs) >= 21 else None,
         "bars": len(closes),
         "last_date": rows[-1].get("date"),
+        **floor_ceiling(closes, vols, ma20),
     }
 
 
@@ -572,6 +649,10 @@ def load_finmind_tech(stocks: dict[str, dict], watchlist: list[dict], data_date:
     notes.append(
         f"技術指標（均線/KD/MACD/量比/支撐壓力）涵蓋成交金額前 {MAX_TECH_STOCKS} 名與自選股共 {ok} 檔，"
         "其餘個股標示未取得。FinMind 無 token 額度有限，設定 FINMIND_TOKEN 可提高上限。")
+    notes.append(
+        "地板抄底：以個股歷史股價偏離月線（20MA）的 95%/98% 百分位門檻計算地板/天花板價"
+        "（門檻僅用當日之前歷史，避免前視偏差），收盤跌破地板且成交量達前 20 日均量 2 倍者標記；"
+        f"僅涵蓋技術指標範圍共 {ok} 檔，涵蓋外標示未取得，不以假資料補齊。")
     return ok
 
 
@@ -736,6 +817,8 @@ def tag_strategies(s: dict, three_rates: dict[str, bool]) -> list[str]:
             and s["pe"] is not None and 0 < s["pe"] <= 15
             and s["pb"] is not None and s["pb"] <= 1.5):
         tags.append("low_base_yield")
+    if t and t.get("floor_signal"):
+        tags.append("floor_bounce")
     return tags
 
 

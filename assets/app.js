@@ -7,6 +7,7 @@ const STRATEGIES = [
   { id: 'foreign_trust', name: '土洋同買', desc: '外資與投信同日買超' },
   { id: 'three_rates', name: '三率三升', desc: '毛利率、營業利益率、淨利率較前一季上升，且營業利益率 > 0、營收年增 > 0' },
   { id: 'low_base_yield', name: '低基期高殖利率', desc: '殖利率 ≥ 4%、本益比 0–15、股價淨值比 ≤ 1.5' },
+  { id: 'floor_bounce', name: '地板抄底', desc: '收盤跌破地板價（歷史偏離月線 95%/98% 百分位門檻）且成交量 ≥ 前 20 日均量 2 倍；僅涵蓋技術指標範圍' },
 ];
 const STRATEGY_NAME = Object.fromEntries(STRATEGIES.map(s => [s.id, s.name]));
 
@@ -220,6 +221,17 @@ function openDetail(code) {
           + kv('MACD 柱狀體', num(t.macd_hist, 3)) + kv('20MA 乖離', pct(t.bias20))
           + kv('支撐（20 日低）', num(t.support)) + kv('壓力（20 日高）', num(t.resistance))
           : '<p class="muted">技術指標未取得（不在本次歷史價格涵蓋範圍）。</p>'}
+      </div>
+      <div class="detail-box"><h3>地板抄底（搶短）</h3>
+        ${t && t.floor95 != null ? kv('地板價 95% / 98%', `${num(t.floor95)} / ${num(t.floor98)}`)
+          + kv('天花板價 95% / 98%', `${num(t.ceiling95)} / ${num(t.ceiling98)}`)
+          + kv('偏離月線', pct(t.bias20))
+          + kv('偏離歷史百分位', t.bias_percentile == null ? '未取得' : num(t.bias_percentile, 1) + '%')
+          + kv('量比（對前 20 日均量）', num(t.vol_ratio20))
+          + kv('訊號', t.floor_signal ? esc(t.floor_signal)
+              : (t.floor_below ? `已跌破地板 ${t.floor_below}%，量能未達 2 倍` : '未跌破地板'))
+          + '<p class="muted small">SOP 提示：資金分 10 份；隔日殺低爆量以第一份（10%）搶反彈，第三天開高上漲無力獲利了結，第三天再殺低爆量才以第二份（20%）再搶。僅供研究提示，不自動下單；小型股、掏空或假帳個股請避開。</p>'
+          : '<p class="muted">地板/天花板價未取得（不在技術指標涵蓋範圍或歷史資料不足）。</p>'}
       </div>
       <div class="detail-box"><h3>籌碼面</h3>
         ${inst ? kv('外資買賣超（張）', lots(inst.foreign)) + kv('投信買賣超（張）', lots(inst.trust))
