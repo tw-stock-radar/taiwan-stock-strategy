@@ -204,6 +204,66 @@ function radarSvg(scores) {
 
 function kv(label, value) { return `<div class="kv"><span>${esc(label)}</span><span>${value}</span></div>`; }
 
+/* Daily K-line chart: candles = [[date, open, high, low, close, volume], ...]
+   Taiwan convention: red up, green down. MA5 / MA20 lines, volume bars below. */
+function drawKline(canvas, candles) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth || 680, H = 300;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  canvas.style.height = H + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const padL = 6, padR = 52, padT = 18;
+  const priceH = 190, volTop = padT + priceH + 14, volH = 52;
+  const plotW = W - padL - padR;
+  const n = candles.length;
+  const hi = Math.max(...candles.map(c => c[2])), lo = Math.min(...candles.map(c => c[3]));
+  const span = (hi - lo) || 1;
+  const y = p => padT + (hi - p) / span * priceH;
+  const step = plotW / n, bw = Math.max(2, step * 0.62);
+  const x = i => padL + step * (i + 0.5);
+  const vmax = Math.max(...candles.map(c => c[5]), 1);
+  ctx.font = '11px system-ui, sans-serif';
+  // gridlines + price labels (high / mid / low)
+  ctx.strokeStyle = 'rgba(120,140,180,.18)'; ctx.fillStyle = '#9fb0cf'; ctx.lineWidth = 1;
+  [hi, (hi + lo) / 2, lo].forEach(p => {
+    ctx.beginPath(); ctx.moveTo(padL, y(p)); ctx.lineTo(padL + plotW, y(p)); ctx.stroke();
+    ctx.fillText(num(p), padL + plotW + 6, y(p) + 4);
+  });
+  // candles + volume
+  candles.forEach((c, i) => {
+    const up = c[4] >= c[1];
+    const col = up ? '#e5484d' : '#30a46c';
+    ctx.strokeStyle = col; ctx.fillStyle = col;
+    ctx.beginPath(); ctx.moveTo(x(i), y(c[2])); ctx.lineTo(x(i), y(c[3])); ctx.stroke();
+    const top = y(Math.max(c[1], c[4])), bot = y(Math.min(c[1], c[4]));
+    ctx.fillRect(x(i) - bw / 2, top, bw, Math.max(1, bot - top));
+    ctx.globalAlpha = 0.75;
+    const vh = c[5] / vmax * volH;
+    ctx.fillRect(x(i) - bw / 2, volTop + volH - vh, bw, vh);
+    ctx.globalAlpha = 1;
+  });
+  // MA lines
+  const maLine = (period, col) => {
+    ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.beginPath();
+    let started = false;
+    for (let i = period - 1; i < n; i++) {
+      const m = candles.slice(i - period + 1, i + 1).reduce((a, c) => a + c[4], 0) / period;
+      if (!started) { ctx.moveTo(x(i), y(m)); started = true; } else ctx.lineTo(x(i), y(m));
+    }
+    ctx.stroke(); ctx.lineWidth = 1;
+  };
+  maLine(5, '#f5d90a'); maLine(20, '#4da3ff');
+  // legend + date range
+  ctx.fillStyle = '#f5d90a'; ctx.fillText('— MA5', padL, 12);
+  ctx.fillStyle = '#4da3ff'; ctx.fillText('— MA20', padL + 52, 12);
+  ctx.fillStyle = '#9fb0cf';
+  ctx.fillText(`高 ${num(hi)}　低 ${num(lo)}`, padL + 112, 12);
+  ctx.fillText(String(candles[0][0] || ''), padL, H - 4);
+  const lastDate = String(candles[n - 1][0] || '');
+  ctx.fillText(lastDate, padL + plotW - ctx.measureText(lastDate).width, H - 4);
+}
+
 function openDetail(code) {
   const s = stockByCode(code);
   if (!s) return;
@@ -213,6 +273,10 @@ function openDetail(code) {
     <p>收盤 <strong>${num(s.close)}</strong> <span class="${dirClass(s.change_pct)}">${pct(s.change_pct)}</span>
        · 綜合分 <strong>${s.scores.total == null ? '未取得' : num(s.scores.total, 0)}</strong>
        · ${s.strategies.map(id => `<span class="tag">${esc(STRATEGY_NAME[id])}</span>`).join('') || '無策略標籤'}</p>
+    <div class="kline-box"><h3>日 K 線（近 ${t?.candles?.length || 0} 個交易日）</h3>
+      ${t?.candles?.length ? '<canvas id="klineCanvas" class="kline" role="img" aria-label="日K線圖"></canvas>'
+        : '<p class="muted">K 線資料未取得（不在本次歷史價格涵蓋範圍）。</p>'}
+    </div>
     <div class="radar-wrap">${radarSvg(s.scores)}</div>
     <div class="detail-grid">
       <div class="detail-box"><h3>技術面</h3>
@@ -261,6 +325,7 @@ function openDetail(code) {
     </div>
     <p class="muted small">分數為固定規則計算（0–100），缺資料的維度標示「未取得」且不以假資料補齊；綜合分為可用維度平均。僅供研究參考，非投資建議。</p>`;
   $('modalBackdrop').hidden = false;
+  if (t?.candles?.length) drawKline($('klineCanvas'), t.candles);
   $('modalClose').focus();
 }
 

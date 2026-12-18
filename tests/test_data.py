@@ -43,6 +43,18 @@ for s in stocks:
     if t.get("floor95") is not None and t.get("floor98") is not None \
             and not (t["floor98"] <= t["floor95"]):
         errors.append(f"{s['code']} floor98 above floor95")
+    candles = t.get("candles")
+    if candles is not None:
+        if not (1 <= len(candles) <= 60):
+            errors.append(f"{s['code']} candles length {len(candles)} out of range")
+        for c in candles:
+            if len(c) != 6:
+                errors.append(f"{s['code']} candle not 6 fields: {c}")
+                break
+            _date, o, h, lo, cl, vol = c
+            if not (lo <= min(o, cl) <= max(o, cl) <= h) or vol < 0:
+                errors.append(f"{s['code']} candle OHLC invalid: {c}")
+                break
 if not market.get("sectors"):
     errors.append("market.sectors empty")
 if not meta.get("sources"):

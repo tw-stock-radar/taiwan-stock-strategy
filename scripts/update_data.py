@@ -618,6 +618,17 @@ def compute_tech(rows: list[dict]) -> dict | None:
         "prev_high20": round(max(highs[-21:-1]), 2) if len(highs) >= 21 else None,
         "bars": len(closes),
         "last_date": rows[-1].get("date"),
+        # Last 60 sessions for the detail K-line chart:
+        # [date, open, high, low, close, volume]
+        "candles": [
+            [r.get("date"),
+             round(float(r.get("open") or r["close"]), 2),
+             round(float(r.get("max") or r["close"]), 2),
+             round(float(r.get("min") or r["close"]), 2),
+             round(float(r["close"]), 2),
+             int(float(r.get("Trading_Volume") or 0))]
+            for r in rows[-60:]
+        ],
         **floor_ceiling(closes, vols, ma20),
     }
 
