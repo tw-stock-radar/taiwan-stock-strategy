@@ -1,8 +1,8 @@
 'use strict';
 /* Service worker: network-first for page + data (never serve stale quotes when
    online), cache-first for static shell assets, offline fallback to cache. */
-const CACHE = 'tw-stock-v2';
-const SHELL = ['./', 'index.html', 'assets/styles.css?v=2', 'assets/app.js?v=2', 'assets/icon.svg', 'manifest.webmanifest'];
+const CACHE = 'tw-stock-v3';
+const SHELL = ['./', 'index.html', 'assets/styles.css?v=3', 'assets/app.js?v=3', 'assets/icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

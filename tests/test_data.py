@@ -55,6 +55,21 @@ for s in stocks:
             if not (lo <= min(o, cl) <= max(o, cl) <= h) or vol < 0:
                 errors.append(f"{s['code']} candle OHLC invalid: {c}")
                 break
+v = meta.get("validation")
+if v is not None:
+    if v.get("stocks") != len(stocks):
+        errors.append(f"validation.stocks {v.get('stocks')} != {len(stocks)}")
+    if v.get("data_date") != meta.get("data_date"):
+        errors.append("validation.data_date != meta.data_date")
+    if v.get("status") == "通過" and v.get("problems"):
+        errors.append("validation passed but problems non-empty")
+    if v.get("status") == "異常" and not v.get("problems"):
+        errors.append("validation abnormal but no problems listed")
+    if v.get("coverage_ok") != (len(stocks) >= 1900):
+        errors.append("validation.coverage_ok inconsistent with stock count")
+ms = meta.get("market_status")
+if ms is not None and ms.get("is_holiday") and not ms.get("reason"):
+    errors.append("market_status holiday without reason")
 if not market.get("sectors"):
     errors.append("market.sectors empty")
 if not meta.get("sources"):

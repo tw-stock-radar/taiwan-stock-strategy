@@ -58,7 +58,9 @@ async function load() {
 
 function renderAll() {
   const { meta, market, stocks } = state.data;
-  $('dataBadge').textContent = `資料日期 ${meta.data_date}`;
+  const ms = meta.market_status;
+  $('dataBadge').textContent = `資料日期 ${meta.data_date}` +
+    (ms && ms.is_holiday ? `（今日休市${ms.reason ? '：' + ms.reason : ''}）` : '');
   const b = market.breadth;
   const topSector = market.sectors[0];
   $('conclusionText').textContent =
@@ -74,7 +76,11 @@ function renderAll() {
     ['法人資料涵蓋', `${meta.coverage.institutional_stocks} 檔`, null],
     ['資料更新時間', meta.generated_at.replace('T', ' ').slice(0, 16), null],
   ].map(([label, value, delta]) => `<div class="kpi"><div class="label">${esc(label)}</div><div class="value ${delta == null ? '' : dirClass(delta)}">${esc(value)}</div></div>`).join('');
-  $('coverageText').textContent = `涵蓋範圍：${meta.coverage.note}`;
+  const v = meta.validation;
+  $('coverageText').textContent = `涵蓋範圍：${meta.coverage.note}` +
+    (v ? (v.status === '通過'
+      ? ` 更新後自動核對通過（資料日 ${v.data_date}、${v.stocks} 檔、自選股齊全）。`
+      : ` ⚠ 更新後自動核對異常：${(v.problems || []).join('；')}`) : '');
   renderWatchlist();
   renderSectors();
   renderChips();

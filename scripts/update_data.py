@@ -50,6 +50,69 @@ FINMIND = "https://api.finmindtrade.com/api/v4/data"
 sources: list[dict] = []
 notes: list[str] = []
 
+# Taiwan market holidays (weekday closures). Source: TWSE market holiday
+# announcements (e.g. 2026-12-25 Constitution Day closure). LIMITATION: this
+# built-in table must be extended as TWSE publishes each year's calendar;
+# unlisted/temporary closures (typhoon etc.) are caught after the fact by the
+# data_date validation below, which flags a mismatch instead of hiding it.
+TW_MARKET_HOLIDAYS = {
+    "2026-12-25": "行憲紀念日",
+    "2027-01-01": "元旦",
+}
+HOLIDAY_TABLE_NOTE = ("休市判斷：週末＋內建假日表（來源：證交所休市公告，"
+                      "目前涵蓋 2026-12-25 行憲紀念日、2027-01-01 元旦）；"
+                      "假日表需依證交所年度公告定期更新，臨時休市（如颱風）"
+                      "未涵蓋時會由資料日期核對標示異常。")
+MIN_COMPLETE_STOCKS = 1900  # listed + OTC common stocks, full coverage ~1,99x
+
+
+def market_holiday(d: date) -> str | None:
+    """Holiday name if the Taiwan market is closed on d, else None."""
+    if d.weekday() >= 5:
+        return "週末"
+    return TW_MARKET_HOLIDAYS.get(d.isoformat())
+
+
+def latest_trading_day(d: date) -> date:
+    while market_holiday(d):
+        d -= timedelta(days=1)
+    return d
+
+
+def expected_data_date(now: datetime) -> str:
+    """Most recent trading day whose post-market data should exist by now."""
+    today = now.date()
+    if market_holiday(today) or now.hour < 14:  # before close: previous day
+        return latest_trading_day(today - timedelta(days=1)).isoformat()
+    return today.isoformat()
+
+
+def validate_snapshot(data_date: str, codes: set[str], watchlist: list[dict],
+                      now: datetime) -> dict:
+    """Post-update self-check; anomalies are reported, never papered over."""
+    expected = expected_data_date(now)
+    missing = [w["code"] for w in watchlist if w["code"] not in codes]
+    checks = {
+        "data_date": data_date,
+        "expected_data_date": expected,
+        "data_date_ok": data_date == expected,
+        "stocks": len(codes),
+        "coverage_ok": len(codes) >= MIN_COMPLETE_STOCKS,
+        "watchlist_missing": missing,
+        "watchlist_ok": not missing,
+    }
+    problems = []
+    if not checks["data_date_ok"]:
+        problems.append(f"資料日期 {data_date} 與最近交易日 {expected} 不符")
+    if not checks["coverage_ok"]:
+        problems.append(f"檔數 {len(codes)} 低於完整涵蓋門檻 {MIN_COMPLETE_STOCKS}（可能缺上櫃）")
+    if missing:
+        problems.append(f"自選股缺漏：{', '.join(missing)}")
+    checks["status"] = "通過" if not problems else "異常"
+    checks["problems"] = problems
+    checks["checked_at"] = now.isoformat(timespec="seconds")
+    return checks
+
 
 def log(msg: str) -> None:
     print(f"[update_data] {msg}", flush=True)
@@ -836,6 +899,36 @@ def tag_strategies(s: dict, three_rates: dict[str, bool]) -> list[str]:
 # ----------------------------------------------------------------------- main
 def main() -> int:
     watchlist = json.loads(WATCHLIST_FILE.read_text(encoding="utf-8"))["watchlist"]
+    now = datetime.now(TAIPEI)
+    holiday = market_holiday(now.date())
+    if holiday:
+        # Market closed: never refetch/overwrite the last trading day's data.
+        # Only stamp meta.market_status/validation onto the existing payload,
+        # preserving stocks, market, data_date and generated_at untouched.
+        if not OUT.exists():
+            log(f"休市（{holiday}）且無既有資料檔，不產生假資料。")
+            return 0
+        try:
+            payload = json.loads(OUT.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            log(f"ERROR 休市日讀取既有資料失敗，保持原檔不動：{exc}")
+            return 2
+        meta = payload.setdefault("meta", {})
+        meta["market_status"] = {
+            "is_holiday": True, "date": now.date().isoformat(),
+            "reason": holiday, "checked_at": now.isoformat(timespec="seconds"),
+            "note": HOLIDAY_TABLE_NOTE,
+        }
+        codes = {s["code"] for s in payload.get("stocks", [])}
+        meta["validation"] = validate_snapshot(
+            meta.get("data_date", ""), codes, watchlist, now)
+        tmp = OUT.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False,
+                                  separators=(",", ":")), encoding="utf-8")
+        tmp.replace(OUT)
+        log(f"休市（{holiday}）：保留 {meta.get('data_date')} 資料，"
+            f"核對={meta['validation']['status']} {meta['validation']['problems']}")
+        return 0
     try:
         stocks, data_date = load_twse_day()
     except Exception as exc:  # noqa: BLE001
@@ -903,10 +996,22 @@ def main() -> int:
         for tag in s["strategies"]:
             strategy_counts[tag] = strategy_counts.get(tag, 0) + 1
 
+    validation = validate_snapshot(
+        data_date, {s["code"] for s in stock_list}, watchlist,
+        datetime.now(TAIPEI))
+    if validation["problems"]:
+        notes.append("更新後自動核對異常：" + "；".join(validation["problems"]))
     payload = {
         "meta": {
             "generated_at": datetime.now(TAIPEI).isoformat(timespec="seconds"),
             "data_date": data_date,
+            "market_status": {
+                "is_holiday": False, "date": now.date().isoformat(),
+                "reason": None,
+                "checked_at": datetime.now(TAIPEI).isoformat(timespec="seconds"),
+                "note": HOLIDAY_TABLE_NOTE,
+            },
+            "validation": validation,
             "watchlist": watchlist,
             "sources": sources,
             "notes": notes,
