@@ -87,6 +87,15 @@ def expected_data_date(now: datetime) -> str:
     return today.isoformat()
 
 
+def holiday_action(existing_data_date: str | None, now: datetime) -> str:
+    """On a market holiday: 'preserve' when data already covers the latest
+    trading day (no refetch, no relabelling old data as fresh), else
+    'catch_up' so a missed trading-day update still gets fetched."""
+    if existing_data_date and existing_data_date >= expected_data_date(now):
+        return "preserve"
+    return "catch_up"
+
+
 def validate_snapshot(data_date: str, codes: set[str], watchlist: list[dict],
                       now: datetime) -> dict:
     """Post-update self-check; anomalies are reported, never papered over."""
@@ -902,33 +911,39 @@ def main() -> int:
     now = datetime.now(TAIPEI)
     holiday = market_holiday(now.date())
     if holiday:
-        # Market closed: never refetch/overwrite the last trading day's data.
-        # Only stamp meta.market_status/validation onto the existing payload,
-        # preserving stocks, market, data_date and generated_at untouched.
-        if not OUT.exists():
-            log(f"休市（{holiday}）且無既有資料檔，不產生假資料。")
-            return 0
-        try:
+        # Market closed. If existing data already covers the latest trading
+        # day, never refetch/overwrite it (only stamp meta). But if a
+        # trading-day update was missed and data lags the latest trading
+        # day, fall through and catch up by fetching that day's data.
+        existing_date = None
+        if OUT.exists():
+            try:
+                existing_date = json.loads(
+                    OUT.read_text(encoding="utf-8")).get("meta", {}).get("data_date")
+            except Exception as exc:  # noqa: BLE001
+                log(f"ERROR 休市日讀取既有資料失敗，保持原檔不動：{exc}")
+                return 2
+        if holiday_action(existing_date, now) == "catch_up":
+            log(f"休市（{holiday}）但資料 {existing_date} 落後最近交易日 "
+                f"{expected_data_date(now)}，補抓最近交易日資料。")
+        else:
             payload = json.loads(OUT.read_text(encoding="utf-8"))
-        except Exception as exc:  # noqa: BLE001
-            log(f"ERROR 休市日讀取既有資料失敗，保持原檔不動：{exc}")
-            return 2
-        meta = payload.setdefault("meta", {})
-        meta["market_status"] = {
-            "is_holiday": True, "date": now.date().isoformat(),
-            "reason": holiday, "checked_at": now.isoformat(timespec="seconds"),
-            "note": HOLIDAY_TABLE_NOTE,
-        }
-        codes = {s["code"] for s in payload.get("stocks", [])}
-        meta["validation"] = validate_snapshot(
-            meta.get("data_date", ""), codes, watchlist, now)
-        tmp = OUT.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False,
-                                  separators=(",", ":")), encoding="utf-8")
-        tmp.replace(OUT)
-        log(f"休市（{holiday}）：保留 {meta.get('data_date')} 資料，"
-            f"核對={meta['validation']['status']} {meta['validation']['problems']}")
-        return 0
+            meta = payload.setdefault("meta", {})
+            meta["market_status"] = {
+                "is_holiday": True, "date": now.date().isoformat(),
+                "reason": holiday, "checked_at": now.isoformat(timespec="seconds"),
+                "note": HOLIDAY_TABLE_NOTE,
+            }
+            codes = {s["code"] for s in payload.get("stocks", [])}
+            meta["validation"] = validate_snapshot(
+                meta.get("data_date", ""), codes, watchlist, now)
+            tmp = OUT.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False,
+                                      separators=(",", ":")), encoding="utf-8")
+            tmp.replace(OUT)
+            log(f"休市（{holiday}）：保留 {meta.get('data_date')} 資料，"
+                f"核對={meta['validation']['status']} {meta['validation']['problems']}")
+            return 0
     try:
         stocks, data_date = load_twse_day()
     except Exception as exc:  # noqa: BLE001
@@ -1006,8 +1021,8 @@ def main() -> int:
             "generated_at": datetime.now(TAIPEI).isoformat(timespec="seconds"),
             "data_date": data_date,
             "market_status": {
-                "is_holiday": False, "date": now.date().isoformat(),
-                "reason": None,
+                "is_holiday": bool(holiday), "date": now.date().isoformat(),
+                "reason": holiday,
                 "checked_at": datetime.now(TAIPEI).isoformat(timespec="seconds"),
                 "note": HOLIDAY_TABLE_NOTE,
             },

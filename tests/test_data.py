@@ -70,6 +70,24 @@ if v is not None:
 ms = meta.get("market_status")
 if ms is not None and ms.get("is_holiday") and not ms.get("reason"):
     errors.append("market_status holiday without reason")
+# Holiday guard: preserve only when data covers the latest trading day;
+# lagging data on a holiday must catch up (2026-12-27 Sun, latest trading
+# day 2026-12-24 because 12-25 is a holiday).
+import importlib.util
+from datetime import datetime
+_spec = importlib.util.spec_from_file_location(
+    "update_data", ROOT / "scripts" / "update_data.py")
+_ud = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ud)
+_sun = datetime(2026, 12, 27, 22, 0, tzinfo=_ud.TAIPEI)
+if _ud.expected_data_date(_sun) != "2026-12-24":
+    errors.append(f"expected_data_date Sunday = {_ud.expected_data_date(_sun)}")
+if _ud.holiday_action("2026-12-23", _sun) != "catch_up":
+    errors.append("holiday_action lagging data should catch_up")
+if _ud.holiday_action("2026-12-24", _sun) != "preserve":
+    errors.append("holiday_action current data should preserve")
+if _ud.holiday_action(None, _sun) != "catch_up":
+    errors.append("holiday_action no data should catch_up")
 if not market.get("sectors"):
     errors.append("market.sectors empty")
 if not meta.get("sources"):
